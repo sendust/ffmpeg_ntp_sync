@@ -50,6 +50,7 @@ extern "C" {
 #include "libavutil/time.h"
 #include "libavutil/timecode.h"
 #include "libavutil/mathematics.h"
+#include "libavutil/parseutils.h"
 #include "libavutil/reverse.h"
 #include "avdevice.h"
 #if CONFIG_LIBZVBI
@@ -59,6 +60,8 @@ extern "C" {
 
 #include "decklink_common.h"
 #include "decklink_dec.h"
+
+#include <time.h>
 
 #define MAX_WIDTH_VANC 1920
 const BMDDisplayMode AUTODETECT_DEFAULT_MODE = bmdModeNTSC;
@@ -756,6 +759,74 @@ static int get_frame_timecode(AVFormatContext *avctx, decklink_ctx *ctx, AVTimec
     return ret;
 }
 
+static void format_wallclock(char *buf, size_t size, int64_t us)
+{
+    time_t sec = us / 1000000;
+    struct tm tmbuf;
+    size_t n = 0;
+    if (localtime_r(&sec, &tmbuf))
+        n = strftime(buf, size, "%Y-%m-%d %H:%M:%S", &tmbuf);
+    snprintf(buf + n, size - n, ".%06d", (int)(us % 1000000));
+}
+
+/* wait_for_ntp: returns 1 if this callback (video + audio) must be dropped. */
+static int ntp_gate(AVFormatContext *avctx, decklink_ctx *ctx,
+                    IDeckLinkVideoInputFrame_v14_2_1 *videoFrame)
+{
+    BMDTimeValue hw_now, hw_in_frame, hw_ticks_per_frame, frame_time, frame_dur;
+    int64_t now, frame_wall, latency = -1, half_frame;
+    AVRational fr = ctx->video_st->r_frame_rate;
+    char tbuf[64], fbuf[64], tcbuf[AV_TIMECODE_STR_SIZE] = "";
+
+    /* Estimate when the frame was captured on the system clock: callback time
+     * minus the frame's age measured on the card's hardware clock. This removes
+     * the driver/scheduler latency of the callback, which differs per host. */
+    if (videoFrame &&
+        videoFrame->GetHardwareReferenceTimestamp(AV_TIME_BASE, &frame_time, &frame_dur) == S_OK &&
+        ctx->dli->GetHardwareReferenceClock(AV_TIME_BASE, &hw_now, &hw_in_frame, &hw_ticks_per_frame) == S_OK) {
+        now = av_gettime();
+        latency = hw_now - frame_time;
+        if (latency < 0 || latency > AV_TIME_BASE)
+            latency = -1;
+    } else {
+        now = av_gettime();
+    }
+    frame_wall = latency >= 0 ? now - latency : now;
+
+    if (!videoFrame && now < ctx->ntp_deadline)
+        return 1;
+
+    /* start with the frame nearest to the target time */
+    half_frame = fr.num > 0 ? av_rescale(AV_TIME_BASE / 2, fr.den, fr.num) : 0;
+    if (frame_wall + half_frame < ctx->ntp_target && now < ctx->ntp_deadline) {
+        ctx->ntp_dropped++;
+        return 1;
+    }
+
+    ctx->ntp_wait = 0;
+    format_wallclock(tbuf, sizeof(tbuf), ctx->ntp_target);
+    format_wallclock(fbuf, sizeof(fbuf), frame_wall);
+    if (videoFrame && ctx->tc_format) {
+        AVTimecode tc;
+        if (get_frame_timecode(avctx, ctx, &tc, videoFrame) >= 0)
+            av_timecode_make_string(&tc, tcbuf, 0);
+    }
+    if (frame_wall + half_frame < ctx->ntp_target)
+        av_log(avctx, AV_LOG_WARNING, "wait_for_ntp: timeout before target %s - "
+               "capturing anyway (frame %s, dropped %u frame(s))\n",
+               tbuf, fbuf, ctx->ntp_dropped);
+    else
+        av_log(avctx, AV_LOG_INFO, "wait_for_ntp: capture start target %s, first frame %s "
+               "(%+.3f ms, callback latency %s%.3f ms%s), dropped %u frame(s)%s%s\n",
+               tbuf, fbuf, (frame_wall - ctx->ntp_target) / 1000.0,
+               latency >= 0 ? "" : "unknown ", latency >= 0 ? latency / 1000.0 : 0.0,
+               latency >= 0 ? "" : ", using callback time",
+               ctx->ntp_dropped, tcbuf[0] ? ", timecode " : "", tcbuf);
+    if (videoFrame && (videoFrame->GetFlags() & bmdFrameHasNoInputSource))
+        av_log(avctx, AV_LOG_WARNING, "wait_for_ntp: no input signal on the first captured frame\n");
+    return 0;
+}
+
 HRESULT decklink_input_callback::VideoInputFrameArrived(
     IDeckLinkVideoInputFrame_v14_2_1 *videoFrame, IDeckLinkAudioInputPacket *audioFrame)
 {
@@ -785,6 +856,12 @@ HRESULT decklink_input_callback::VideoInputFrameArrived(
             return S_OK;
         }
     }
+
+    // Drop everything (video and audio) until the system clock (NTP/PTP
+    // disciplined) reaches the wait_for_ntp time, so several capture processes
+    // on several hosts start on the same input frame.
+    if (ctx->ntp_wait && ntp_gate(avctx, ctx, videoFrame))
+        return S_OK;
 
     ctx->frameCount++;
     if (ctx->audio_pts_source == PTS_SRC_WALLCLOCK || ctx->video_pts_source == PTS_SRC_WALLCLOCK)
@@ -1147,6 +1224,39 @@ av_cold int ff_decklink_read_header(AVFormatContext *avctx)
             av_log(avctx, AV_LOG_ERROR, "Value of channels option must be one of 2, 8 or 16\n");
             ret = AVERROR(EINVAL);
             goto error;
+    }
+
+    if (cctx->wait_for_ntp && cctx->wait_for_ntp[0]) {
+        const char *ts = cctx->wait_for_ntp;
+        int64_t now = av_gettime();
+        char tbuf[64];
+        if (cctx->timestamp_align) {
+            av_log(avctx, AV_LOG_ERROR, "options wait_for_ntp and timestamp_align are mutually exclusive\n");
+            ret = AVERROR(EINVAL);
+            goto error;
+        }
+        if (av_parse_time(&ctx->ntp_target, ts, 0) < 0) {
+            av_log(avctx, AV_LOG_ERROR, "Invalid wait_for_ntp time '%s', "
+                   "expected [YYYY-MM-DD ]HH:MM:SS[.frac][Z]\n", ts);
+            ret = AVERROR(EINVAL);
+            goto error;
+        }
+        /* time of day only: a time far in the past means tomorrow (midnight wrap) */
+        if (!strpbrk(ts, "-Tt ") && ctx->ntp_target < now - 12LL * 3600 * AV_TIME_BASE)
+            ctx->ntp_target += 24LL * 3600 * AV_TIME_BASE;
+        ctx->ntp_deadline = now + cctx->wait_for_ntp_timeout;
+        ctx->ntp_wait = 1;
+        format_wallclock(tbuf, sizeof(tbuf), ctx->ntp_target);
+        if (ctx->ntp_target < now)
+            av_log(avctx, AV_LOG_WARNING, "wait_for_ntp: target %s already passed %.3f s ago - "
+                   "capture starts with the first frame\n", tbuf, (now - ctx->ntp_target) / 1e6);
+        else if (ctx->ntp_target > ctx->ntp_deadline)
+            av_log(avctx, AV_LOG_WARNING, "wait_for_ntp: target %s is %.3f s away, beyond "
+                   "wait_for_ntp_timeout (%.3f s) - capture will start at the timeout\n",
+                   tbuf, (ctx->ntp_target - now) / 1e6, cctx->wait_for_ntp_timeout / 1e6);
+        else
+            av_log(avctx, AV_LOG_INFO, "wait_for_ntp: waiting %.3f s for %s\n",
+                   (ctx->ntp_target - now) / 1e6, tbuf);
     }
 
     /* Check audio bit depth option for valid values: 16 or 32 */

@@ -191,6 +191,12 @@ struct decklink_ctx {
     int channels;
     int audio_depth;
     unsigned long tc_seen;    // used with option wait_for_tc
+
+    /* used with option wait_for_ntp */
+    int ntp_wait;             // 1 while waiting for the wall-clock start time
+    int64_t ntp_target;       // start time, us since epoch (system clock)
+    int64_t ntp_deadline;     // give up waiting at this time, us since epoch
+    unsigned int ntp_dropped;
 };
 
 typedef enum { DIRECTION_IN, DIRECTION_OUT} decklink_direction_t;

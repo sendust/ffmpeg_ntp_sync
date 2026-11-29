@@ -420,6 +420,23 @@ Either sync could go wrong by 1 frame or in a rarer case
 @option{timestamp_align} seconds.
 Defaults to @samp{0}.
 
+@item wait_for_ntp
+Drop all input (video and audio) until the system clock reaches this time,
+then start capturing with the frame nearest to it. The syntax is
+@code{[YYYY-MM-DD ]HH:MM:SS[.frac][Z]}, local time unless @samp{Z} is given;
+with a time of day only, today is assumed (tomorrow if the time is more than 12
+hours in the past). The capture time of each frame is estimated from the card's
+hardware reference clock, so callback latency does not affect the decision.
+When the system clocks are synchronised (NTP or PTP) and the inputs are
+genlocked, several processes on several hosts start on the same input frame.
+Video and audio are dropped together and both start at timestamp 0.
+Mutually exclusive with @option{timestamp_align}. Not set by default.
+
+@item wait_for_ntp_timeout
+Maximum time to wait for @option{wait_for_ntp}, counted from opening the
+input. When it expires, capture starts anyway with a warning.
+Defaults to @samp{5}.
+
 @item wait_for_tc (@emph{bool})
 Drop frames till a frame with timecode is received. Sometimes serial timecode
 isn't received with the first input frame. If that happens, the stored stream

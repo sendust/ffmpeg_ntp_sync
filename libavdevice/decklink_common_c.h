@@ -74,6 +74,8 @@ struct decklink_cctx {
     int64_t timestamp_align;
     int timing_offset;
     int wait_for_tc;
+    char *wait_for_ntp;
+    int64_t wait_for_ntp_timeout;
     DecklinkSignalLossAction signal_loss_action;
 };
 
