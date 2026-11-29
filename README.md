@@ -1,11 +1,13 @@
 # FFmpeg DeckLink `wait_for_ntp` — 여러 호스트의 캡처를 같은 프레임에서 시작하기
 
+**한국어** | [English](README.en.md)
+
 이 저장소는 [FFmpeg](https://github.com/FFmpeg/FFmpeg)(기준 커밋 `705286a8a7`, N-126481)에 DeckLink 입력 옵션 두 개를 추가한 것입니다.
 
 - `-wait_for_ntp "HH:MM:SS.xx"`
 - `-wait_for_ntp_timeout <초>`
 
-변경 내용은 브랜치 [`decklink-wait-for-ntp`](../../tree/decklink-wait-for-ntp)에 커밋 하나로 들어 있습니다. FFmpeg 자체에 대한 설명은 [원본 README](https://github.com/FFmpeg/FFmpeg/blob/master/README.md)를 보세요.
+변경 내용은 브랜치 [`decklink-wait-for-ntp`](../../tree/decklink-wait-for-ntp)에 커밋 하나로 들어 있고, `master`도 같은 커밋을 가리킵니다. FFmpeg 자체에 대한 설명은 [원본 README](https://github.com/FFmpeg/FFmpeg/blob/master/README.md)를 보세요.
 
 ---
 
@@ -107,7 +109,7 @@ wait_for_ntp: capture start target 2026-11-29 10:00:00.000000, first frame 2026-
 ## 6. 빌드
 
 ```bash
-git clone -b decklink-wait-for-ntp git@github.com:sendust/ffmpeg_ntp_sync.git
+git clone git@github.com:sendust/ffmpeg_ntp_sync.git
 cd ffmpeg_ntp_sync
 ./configure --enable-gpl --enable-nonfree --enable-decklink \
   --extra-cflags=-I<DeckLink SDK>/Linux/include --extra-cxxflags=-I<DeckLink SDK>/Linux/include \
