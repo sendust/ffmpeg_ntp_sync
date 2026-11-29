@@ -109,11 +109,10 @@ each host's log.
 - [x] Builds (DeckLink SDK 12.4, gcc 15).
 - [x] Option registration; time parsing (normal, already passed, beyond timeout, invalid);
   mutual exclusion with `timestamp_align`.
-- [ ] Measure a simultaneous multi-host start on real cards (planned).
-- [ ] Confirm that colour bars are skipped at start.
-  - Expected: with a lead of 1.5 s or more, the colour-bar frames the card emits before it
-    locks to the signal (0.3–1 s) are dropped during the wait, so recordings start on live
-    picture.
+- [x] Verified with real DeckLink inputs in a production multi-channel recording server:
+  - **Sync:** channels started with the same target time begin on the same frame.
+  - **No colour bars:** the colour-bar frames the card emits before it locks to the signal
+    (0.3–1 s) are dropped during the wait, so recordings start on live picture.
 
 ## 5. Prerequisites and limitations
 
